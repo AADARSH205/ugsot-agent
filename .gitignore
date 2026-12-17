@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+dist/
+build/
+
+# Secrets & session tokens
+.env
+.env.*
+state/token.txt
+
+# Compiled binaries & runtime artifacts
+bin/
+logs/runs/
+logs/replay/
+logs/benchmark_failures/
+logs/benchmark_*.json
+*.png
+!tests/replay_cases/*.png
+.DS_Store
