@@ -519,9 +519,13 @@ private func performClick(x: Double, y: Double) throws {
 
     down.flags = []
     up.flags = []
+    down.setIntegerValueField(.mouseEventClickState, value: 1)
+    up.setIntegerValueField(.mouseEventClickState, value: 1)
+    usleep(23_000)
     down.post(tap: .cghidEventTap)
-    usleep(22_000)
+    usleep(60_000)
     up.post(tap: .cghidEventTap)
+    usleep(50_000)
 }
 
 private func performScroll(x: Double, y: Double, dy: Int32) throws {

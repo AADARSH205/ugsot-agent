@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from agent.nvidia_client import DEFAULT_NVIDIA_MODEL, NvidiaChatClient
+from agent.nvidia_client import DEFAULT_NVIDIA_MODEL, NvidiaAPIError, NvidiaChatClient
 from agent.runner import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_PROVIDER,
@@ -602,6 +602,13 @@ class WebAgentRunner:
                 steps_executed=len(history),
                 history=history,
                 stop_reason=f"Reached max_steps={self.config.max_steps}",
+            )
+        except NvidiaAPIError as exc:
+            return RunResult(
+                status="provider_error",
+                steps_executed=len(history),
+                history=history,
+                stop_reason=str(exc),
             )
         except EmergencyStopError as exc:
             return RunResult(

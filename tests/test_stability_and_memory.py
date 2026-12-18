@@ -86,3 +86,69 @@ def test_noop_detection_creates_memory_and_tunes_next_step(tmp_path: Path) -> No
     lb = LoopBreaker()
     assert lb.record("h1", "click", 100, 200) is False
     assert lb.record("h1", "click", 102, 198) is True
+
+
+def test_incompatible_frames_never_verify(tmp_path):
+    before = tmp_path / "before.png"
+    _make_frame(before)
+    broken = tmp_path / "bad.jpg"
+    broken.write_bytes(b"corrupt")
+    small = tmp_path / "small.png"
+    Image.new("RGB", (100, 50)).save(small)
+    for frame in (None, tmp_path / "missing.png", broken, small):
+        result = verify_action_effect(before, frame, action_type="click", x=20, y=20)
+        assert not result.verified and result.failure_type == "UNVERIFIED"
+
+
+def test_unrelated_changes_do_not_verify_click(tmp_path):
+    before, after = tmp_path / "a.png", tmp_path / "b.png"
+    _make_frame(before)
+    with Image.open(before) as image:
+        ImageDraw.Draw(image).rectangle((260, 120, 319, 199), fill="red")
+        image.save(after)
+    assert not verify_action_effect(before, after, action_type="click", x=30, y=30).verified
+
+
+def test_homework_requires_unique_label_and_checks_heading():
+    from agent.navigation import check_homework_target, homework_heading, opens_homework
+    from agent.safety import AgentAction
+
+    action = AgentAction("Navigate", "click", 45, 541, status="Click Homework tab")
+    assert opens_homework(action)
+    label = {"text": "Homework", "x_norm": 45, "y_norm": 541}
+    size = (1000, 1000)
+    assert not check_homework_target(action, [label], size)
+    assert not check_homework_target(action, [label, label], size)
+    assert check_homework_target(action, [dict(label, y_norm=370)], size)
+    assert not check_homework_target(action, [dict(label, text="My Library")], size)
+    heading = dict(label, x_norm=118, y_norm=85)
+    assert homework_heading([heading])
+    assert check_homework_target(action, [heading, label], size)
+
+
+def test_runner_stops_before_repeating_unchanged_click(tmp_path, monkeypatch):
+    from agent.runner import DesktopAgentRunner, DesktopRunnerConfig
+    from agent.safety import AgentAction
+    from tests.test_cli_and_runners import FakeScreen, SequenceVisionPlanner
+
+    screen = FakeScreen(tmp_path)
+
+    def capture(step_index=0, output_path=None, **kwargs):
+        p = output_path or tmp_path / f"step{step_index}.png"
+        _make_frame(p)
+        return p
+
+    monkeypatch.setattr(screen, "capture_screenshot", capture)
+    action = AgentAction("View", "click", 80, 80)
+    store = DualLayerMemoryStore(tmp_path / "memory.json")
+    runner = DesktopAgentRunner(
+        DesktopRunnerConfig(goal="inspect", step_delay=0),
+        screen=screen,  # type: ignore[arg-type]
+        planner=SequenceVisionPlanner([action, action]),
+        memory_store=store,
+    )
+    result = runner.run()
+    assert result.status == "ask_user" and "unchanged" in result.stop_reason
+    assert screen.actions == [("click", 80, 80)]
+    assert store.get_profile("python").batch_successes == 0
+    assert len(store.rules) == 1

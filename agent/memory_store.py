@@ -7,7 +7,6 @@ import json
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
 
 DEFAULT_MEMORY_PATH = Path.home() / ".agent_memory" / "ui_memory.json"
 
@@ -138,9 +137,7 @@ class DualLayerMemoryStore:
 
     def get_top_rules(self, app_scope: str, *, limit: int = 4) -> list[ReflexionRule]:
         matching = [
-            r
-            for r in self.rules.values()
-            if r.app_scope == app_scope and r.confidence >= 0.25
+            r for r in self.rules.values() if r.app_scope == app_scope and r.confidence >= 0.25
         ]
         matching.sort(key=lambda r: (r.confidence, r.times_prevented, r.last_used), reverse=True)
         return matching[:limit]

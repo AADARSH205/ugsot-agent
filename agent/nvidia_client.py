@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+FALLBACK_VISION_MODELS: tuple[str, ...] = ("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",)
 
 
 class NvidiaAPIError(RuntimeError):
@@ -118,6 +119,14 @@ class NvidiaChatClient:
             except ImportError:
                 self._session = None
 
+    def available_models(self) -> list[str]:
+        """Use the same credentials and endpoint as inference, including a local .env."""
+        if self._session is None:
+            raise NvidiaAPIError("Install requests for model discovery")
+        response = self._session.get(f"{self.base_url}/models", timeout=10, allow_redirects=False)
+        response.raise_for_status()
+        return [entry["id"] for entry in response.json()["data"]]
+
     def _post_json(
         self, url: str, payload: dict[str, Any]
     ) -> tuple[int, dict[str, Any], str, dict[str, str]]:
@@ -167,9 +176,11 @@ class NvidiaChatClient:
             except (TimeoutError, OSError) as exc:
                 last_exc = exc
                 if attempt >= max_net_retries:
-                    raise
+                    raise NvidiaAPIError(
+                        f"Network failure after {attempt + 1} attempts ({type(exc).__name__})"
+                    ) from exc
                 self._sleep(1.5 * (attempt + 1))
-        raise last_exc  # pragma: no cover
+        raise ValueError("Invalid network retry count") from last_exc
 
     def complete(
         self,
@@ -177,7 +188,7 @@ class NvidiaChatClient:
         *,
         model: str | None = None,
         temperature: float = 0.0,
-        max_tokens: int = 768,
+        max_tokens: int = 2048,
         json_mode: bool = True,
         disable_thinking: bool = True,
     ) -> str:
@@ -212,16 +223,34 @@ class NvidiaChatClient:
             payload = {k: v for k, v in payload.items() if k not in drop_keys}
             status, data, raw_text, headers = self._post_with_retry(url, payload)
 
-        for attempt in range(self.max_429_retries):
-            if status != 429:
+        for attempt in range(max(0, self.max_429_retries)):
+            if status not in (429, 500, 502, 503, 504):
                 break
             retry_after_raw = headers.get("retry-after", "")
             try:
                 backoff = max(0.25, float(retry_after_raw))
+                if backoff > self.timeout:
+                    break  # Do not retry earlier than the server requested.
             except ValueError:
-                backoff = 0.8 * (2**attempt) + random.uniform(0.05, 0.25)
+                backoff = 1.5 * (2**attempt) + random.uniform(0.05, 0.25)
             self._sleep(backoff)
             status, data, raw_text, headers = self._post_with_retry(url, payload)
+
+        if status == 503 and "safety screening" in raw_text.lower():
+            raise NvidiaAPIError(
+                f"NVIDIA HTTP 503 on {target_model}: content safety screening is temporarily unavailable. Retry later."
+            )
+        if status in (500, 502, 503, 504) and self.base_url == DEFAULT_NVIDIA_BASE_URL:
+            for fallback_model in FALLBACK_VISION_MODELS:
+                if fallback_model == target_model:
+                    continue
+                fallback_payload = dict(payload)
+                fallback_payload["model"] = fallback_model
+                status, data, raw_text, headers = self._post_with_retry(url, fallback_payload)
+                target_model = fallback_model
+                payload = fallback_payload
+                if status < 400:
+                    break
 
         if status >= 400:
             err_msg = ""
@@ -271,6 +300,10 @@ class NvidiaChatClient:
                         )
                     else:
                         out_text = str(rc or "")
+        if not out_text.strip():
+            raise NvidiaAPIError(
+                f"No usable completion from {target_model} after retry (HTTP {status})"
+            )
         return out_text
 
 

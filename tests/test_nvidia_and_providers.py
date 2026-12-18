@@ -267,3 +267,73 @@ def test_nvidia_vision_planner_escalates_on_stall_alert(tmp_path: Path) -> None:
     sent = session.requests[0][1]
     assert sent["model"] == "nvidia/stronger-vl"
     assert "chat_template_kwargs" not in sent
+
+
+def test_zero_retries_means_no_rate_limit_retry():
+    session = FakeSession([(429, {"error": "busy"})])
+    client = NvidiaChatClient(api_key="test", session=session, rpm=0, max_429_retries=0)
+    with pytest.raises(NvidiaAPIError, match="429"):
+        client.complete([])
+    assert len(session.requests) == 1
+
+
+def test_server_failure_keeps_fallback_for_empty_reply_retry():
+    from agent.nvidia_client import DEFAULT_NVIDIA_BASE_URL, FALLBACK_VISION_MODELS
+
+    session = FakeSession(
+        [
+            (503, {}),
+            (503, {}),
+            (200, {"choices": [{"message": {"content": ""}}]}),
+            (200, {"choices": [{"message": {"content": "OK"}}]}),
+        ]
+    )
+    client = NvidiaChatClient(
+        api_key="test",
+        base_url=DEFAULT_NVIDIA_BASE_URL,
+        model=DEFAULT_NVIDIA_MODEL,
+        session=session,
+        rpm=0,
+        max_429_retries=1,
+        sleep_fn=lambda _: None,
+    )
+    assert client.complete([]) == "OK"
+    assert [r[1]["model"] for r in session.requests] == [DEFAULT_NVIDIA_MODEL] * 2 + [
+        FALLBACK_VISION_MODELS[0]
+    ] * 2
+
+
+def test_empty_after_retry_raises():
+    empty = (200, {"choices": [{"message": {"content": ""}}]})
+    client = NvidiaChatClient(api_key="test", session=FakeSession([empty, empty]), rpm=0)
+    with pytest.raises(NvidiaAPIError, match="No usable completion"):
+        client.complete([])
+
+
+def test_screening_outage_stops_before_fallback():
+    unavailable = (503, {"detail": "content safety screening is temporarily unavailable"})
+    session = FakeSession([unavailable, unavailable])
+    client = NvidiaChatClient(
+        api_key="test", session=session, rpm=0, max_429_retries=1, sleep_fn=lambda _: None
+    )
+    with pytest.raises(NvidiaAPIError, match="screening"):
+        client.complete([])
+    assert len(session.requests) == 2
+
+
+def test_provider_failure_stops_desktop_without_input(tmp_path):
+    from tests.test_cli_and_runners import FakeScreen
+
+    screen = FakeScreen(tmp_path)
+
+    class Offline:
+        def next_action(self, **kwargs):
+            raise NvidiaAPIError("HTTP 503")
+
+    result = desktop_runner.DesktopAgentRunner(
+        desktop_runner.DesktopRunnerConfig(goal="inspect"),
+        screen=screen,  # type: ignore[arg-type]
+        planner=Offline(),
+    ).run()
+    assert result.status == "provider_error"
+    assert not screen.actions

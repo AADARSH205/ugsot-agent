@@ -19,7 +19,7 @@ lint:
 	swiftc -O -warnings-as-errors native/ugsot_overlay.swift -o bin/ugsot_overlay
 
 check-nim:
-	$(PYTHON) -c "import os, requests; k=os.environ.get('NVIDIA_API_KEY','').strip(); assert k, 'NVIDIA_API_KEY is not set'; r=requests.get('https://integrate.api.nvidia.com/v1/models', headers={'Authorization': f'Bearer {k}'}, timeout=10); r.raise_for_status(); vl=[m['id'] for m in r.json().get('data',[]) if 'vl' in m['id'].lower() or 'nemotron-3.5' in m['id'].lower()]; print('NIM OK. Models:', ', '.join(sorted(vl)[:8]))"
+	$(PYTHON) -c "from agent.nvidia_client import NvidiaChatClient; c=NvidiaChatClient(); models=c.available_models(); print('NIM OK. Model count:',len(models),'Configured model:',c.model); raise SystemExit(0 if c.model in models else 'Configured model is absent from catalog')"
 
 dry-run:
 	$(PYTHON) -m agent.runner --goal "Inspect current screen and propose next step" --target "uGSOT Student" --dry-run --debug-replay --max-steps 1
@@ -33,3 +33,7 @@ benchmark:
 benchmark-compare:
 	@test -n "$(MODELS)" || (echo "Usage: make benchmark-compare MODELS=\"model1,model2\"" >&2; exit 2)
 	$(PYTHON) tests/replay_benchmark.py --models "$(MODELS)"
+
+.PHONY: check-nim-vision
+check-nim-vision:
+	$(PYTHON) -m tests.check_nim_vision

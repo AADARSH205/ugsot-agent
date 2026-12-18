@@ -740,7 +740,24 @@ def test_prompts_cover_finish_assessment_modal_and_homework_loop() -> None:
 def test_desktop_runner_completes_finish_modal_and_navigates_to_homework_when_auto_submit(
     tmp_path: Path,
 ) -> None:
-    screen = FakeScreen(tmp_path)
+    from PIL import Image
+
+    class NavigationScreen(FakeScreen):
+        def capture_screenshot(
+            self, step_index: int = 0, *, output_path: Path | None = None, window_only: bool = False
+        ) -> Path:
+            frame = output_path or tmp_path / f"step_{step_index}.png"
+            Image.new("RGB", (1280, 803), (len(self.actions) * 48,) * 3).save(frame)
+            return frame
+
+        def extract_ocr_labels(self, path: Path, *, max_items: int = 120) -> list[dict]:
+            if len(self.actions) == 2:
+                return [{"text": "Homework", "x_norm": 31, "y_norm": 379}]
+            if len(self.actions) == 3:
+                return [{"text": "Homework", "x_norm": 125, "y_norm": 80}]
+            return []
+
+    screen = NavigationScreen(tmp_path)
     sleeps: list[float] = []
     planner = BatchVisionPlanner(
         [
@@ -1039,7 +1056,9 @@ def test_self_learning_skill_persists_effective_coords(tmp_path: Path, monkeypat
     assert desktop_runner._load_learned_coords(store_path, scope="after_class") == {
         "Submit": [849, 305]
     }
-    assert desktop_runner._load_learned_coords(store_path, scope="web_dev") == {"Submit": [928, 254]}
+    assert desktop_runner._load_learned_coords(store_path, scope="web_dev") == {
+        "Submit": [928, 254]
+    }
     assert desktop_runner._detect_layout_scope('"Live preview"@(800,300)', "") == "web_dev"
     assert desktop_runner._classify_skill_key("Submit coding solution") == "Submit"
     assert desktop_runner._classify_skill_key("Next question >") == "Next"
@@ -1072,7 +1091,10 @@ def test_pre_paste_ast_guard_blocks_python_syntax_error(tmp_path: Path) -> None:
 
     cfg = desktop_runner.DesktopRunnerConfig(goal="Fix", step_delay=0.0, non_interactive=True)
     runner = desktop_runner.DesktopAgentRunner(
-        cfg, screen=screen, planner=SyntaxFixPlanner(), sleep_fn=lambda _: None  # type: ignore[arg-type]
+        cfg,
+        screen=screen,  # type: ignore[arg-type]
+        planner=SyntaxFixPlanner(),
+        sleep_fn=lambda _: None,
     )
     res = runner.run()
     assert res.status == "done"

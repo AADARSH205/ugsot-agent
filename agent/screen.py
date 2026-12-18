@@ -467,7 +467,9 @@ class ScreenController:
         window_only: bool = False,
     ) -> Path:
         """Capture screen or background target window (`screencapture -x`), scaling to logical size."""
-        use_fast = self.fast_capture and output_path is None
+        use_fast = self.fast_capture and (
+            output_path is None or output_path.suffix.lower() in (".jpg", ".jpeg")
+        )
         if output_path is None:
             run_dir = self._current_run_dir or self.create_run_dir()
             ext = "jpg" if use_fast else "png"
@@ -483,9 +485,7 @@ class ScreenController:
                     self._update_frame_change(output_path)
                 return output_path
             resize_dim = (
-                min(max(win_info.width, win_info.height), self.capture_max_dim)
-                if use_fast
-                else 0
+                min(max(win_info.width, win_info.height), self.capture_max_dim) if use_fast else 0
             )
             if self._run_screencapture(
                 ["-x", "-o", "-l", str(win_info.window_id)],
@@ -512,9 +512,7 @@ class ScreenController:
             self.last_capture_offset = (0, 0)
             self.last_capture_logical_size = self.get_logical_screen_size()
             resize_dim = (
-                min(max(self.last_capture_logical_size), self.capture_max_dim)
-                if use_fast
-                else 0
+                min(max(self.last_capture_logical_size), self.capture_max_dim) if use_fast else 0
             )
             if not self._run_screencapture(["-x", "-C"], output_path, resize_max_dim=resize_dim):
                 raise ScreenError(

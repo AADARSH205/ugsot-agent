@@ -36,13 +36,13 @@ def compute_crop_diff_ratio(
         with Image.open(before_path) as b_im, Image.open(after_path) as a_im:
             w, h = b_im.size
             if a_im.size != (w, h) or w <= 0 or h <= 0:
-                return 1.0
+                return -1.0
             left = max(0, x - radius)
             top = max(0, y - radius)
             right = min(w, x + radius)
             bottom = min(h, y + radius)
             if right <= left or bottom <= top:
-                return 1.0
+                return -1.0
             b_crop = b_im.crop((left, top, right, bottom)).convert("L")
             a_crop = a_im.crop((left, top, right, bottom)).convert("L")
             get_b = getattr(b_crop, "get_flattened_data", None) or b_crop.getdata
@@ -50,11 +50,11 @@ def compute_crop_diff_ratio(
             b_px = list(get_b())
             a_px = list(get_a())
         if not b_px or len(b_px) != len(a_px):
-            return 1.0
+            return -1.0
         changed = sum(1 for p1, p2 in zip(b_px, a_px) if abs(p1 - p2) > pixel_threshold)
         return changed / len(b_px)
     except Exception:
-        return 1.0
+        return -1.0
 
 
 def verify_action_effect(
@@ -68,7 +68,7 @@ def verify_action_effect(
     min_target_diff: float = 0.01,
 ) -> VerificationResult:
     """Detect NO_OP_ACTION locally when neither full screen nor target crop changed."""
-    if action_type in ("done", "ask_user") or before_path is None or after_path is None:
+    if action_type in ("done", "ask_user"):
         return VerificationResult(
             verified=True,
             failure_type="",
@@ -76,34 +76,38 @@ def verify_action_effect(
             target_diff_ratio=1.0,
             reason="No visual verification required",
         )
-    if not before_path.exists() or not after_path.exists():
-        return VerificationResult(
-            verified=True,
-            failure_type="",
-            full_diff_ratio=1.0,
-            target_diff_ratio=1.0,
-            reason="Missing frame for diff",
-        )
-
+    unavailable = VerificationResult(
+        False, "UNVERIFIED", 0.0, 0.0, "Missing, invalid or incompatible verification frames"
+    )
+    if before_path is None or after_path is None:
+        return unavailable
     b_frame = compute_frame_pixels(before_path)
     a_frame = compute_frame_pixels(after_path)
     if b_frame is None or a_frame is None:
-        return VerificationResult(
-            verified=True,
-            failure_type="",
-            full_diff_ratio=1.0,
-            target_diff_ratio=1.0,
-            reason="Non-image test frame",
-        )
+        return unavailable
+    from PIL import Image
+
+    try:
+        with Image.open(before_path) as before, Image.open(after_path) as after:
+            if before.size != after.size:
+                return unavailable
+            if action_type in ("click", "paste_code") and not (
+                0 <= x < before.width and 0 <= y < before.height
+            ):
+                return unavailable
+    except (ValueError, OSError):
+        return unavailable
 
     full_diff, _ = compute_region_diff_ratio(b_frame, a_frame)
     target_diff = (
         compute_crop_diff_ratio(before_path, after_path, x=x, y=y)
-        if action_type in ("click", "paste_code") and (x > 0 or y > 0)
+        if action_type in ("click", "paste_code")
         else full_diff
     )
 
-    if full_diff < min_full_diff and target_diff < min_target_diff:
+    if target_diff < 0:
+        return unavailable
+    if target_diff < min_target_diff and full_diff < min_full_diff:
         return VerificationResult(
             verified=False,
             failure_type="NO_OP_ACTION",
@@ -113,6 +117,10 @@ def verify_action_effect(
                 f"NO_OP_ACTION: {action_type} at ({x}, {y}) caused no visual change "
                 f"(full={full_diff:.4f}, target={target_diff:.4f})"
             ),
+        )
+    if action_type in ("click", "paste_code") and target_diff < min_target_diff:
+        return VerificationResult(
+            False, "UNVERIFIED", full_diff, target_diff, "Only unrelated screen regions changed"
         )
     return VerificationResult(
         verified=True,
